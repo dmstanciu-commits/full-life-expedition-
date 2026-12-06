@@ -750,7 +750,7 @@ body.menu-open .nav__burger span { background: var(--text-cream); }
   ---------------------------------------------------------------------- */
 .nav__panel { display: none; }
 
-@media (max-width: 940px) {
+@media (max-width: 1080px) {
  .nav__menu, .nav__cta .btn { display: none; }
  .nav__burger { display: block; z-index: 60; }
  .nav__panel {

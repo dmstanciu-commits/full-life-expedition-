@@ -6,7 +6,6 @@ module.exports = function (eleventyConfig) {
   eleventyConfig.addPassthroughCopy({ "src/assets": "assets" });
   eleventyConfig.addPassthroughCopy({ "src/admin": "admin" });
   eleventyConfig.addPassthroughCopy({ "src/robots.txt": "robots.txt" });
-  eleventyConfig.addPassthroughCopy({ "src/sitemap.xml": "sitemap.xml" });
   // 404 is a standalone page (its own minimal styles) — copy verbatim, don't templatize.
   eleventyConfig.ignores.add("src/404.html");
   eleventyConfig.addPassthroughCopy({ "src/404.html": "404.html" });
@@ -41,6 +40,15 @@ module.exports = function (eleventyConfig) {
   // --- Essays of a given category, helper for thematic pages ---
   eleventyConfig.addFilter("byCategory", function (essays, cat) {
     return (essays || []).filter((e) => (e.data.category || "").toLowerCase() === String(cat).toLowerCase());
+  });
+
+  // --- buildDate + page list for the generated sitemap ---
+  eleventyConfig.addGlobalData("buildDate", () => new Date());
+  eleventyConfig.addCollection("sitemapPages", function (api) {
+    return api.getAll().filter((it) => {
+      const u = it.url || "";
+      return (u === "/" || u.endsWith(".html")) && !u.includes("/admin") && !u.includes("404");
+    });
   });
 
   return {
