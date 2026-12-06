@@ -59,16 +59,15 @@
   reveal.forEach((el) => el.classList.add("is-in"));
  }
 
- /* --- 4. Essay archive filters --- */
+ /* --- 4. Essay archive filters (query [data-cat] live so auto-injected items filter too) --- */
  const filters = document.querySelectorAll("[data-filter]");
- const items = document.querySelectorAll("[data-cat]");
- if (filters.length && items.length) {
+ if (filters.length) {
   filters.forEach((btn) => {
    btn.addEventListener("click", () => {
     filters.forEach((b) => b.classList.remove("is-active"));
     btn.classList.add("is-active");
     const f = btn.getAttribute("data-filter");
-    items.forEach((it) => {
+    document.querySelectorAll("[data-cat]").forEach((it) => {
      const match = f === "all" || it.getAttribute("data-cat") === f;
      it.classList.toggle("is-hidden", !match);
     });
@@ -193,42 +192,126 @@
     window.addEventListener("resize", update);
   }
 
- /* --- 6c. Latest from Substack (auto-update via feed, graceful fallback) ---
-    Generic: works for any number of feed boxes. Each box:
-      <div data-substack-feed="FEED_URL" data-feed-count="6" data-feed-cat="AI">…fallback…</div>
-    The whole publication feed is "…/feed"; a single section is "…/feed?sectionId=NNN". */
-  document.querySelectorAll("[data-substack-feed]").forEach((box) => {
-    const feed = box.dataset.substackFeed;
-    if (!feed) return;
-    const count = parseInt(box.dataset.feedCount || "3", 10);
-    const fallbackCat = box.dataset.feedCat || "Essay";
-    const esc = (s) => (s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+ /* --- 6c. Substack auto-feed (home "Latest" + "Featured" + Essays archive) ---
+    Progressive enhancement over a hand-written static fallback that stays as the
+    SEO snapshot and the offline/feed-down view. Two box types:
+
+      Whole publication (completeness):
+        <div data-substack-feed="…/feed" data-feed-render="post" data-feed-count="3">…fallback…</div>
+
+      Merged across sections (accurate category tags + working archive filters):
+        <div data-substack-sections="AI:385730,Systems:385726,Science:385729,Life Design:385728"
+             data-feed-render="essay|archive|post" data-feed-count="5"
+             data-feed-covers="a.jpg,b.jpg">…fallback…</div>
+
+    Renderers: post (.sub-post), essay (.essay-card, cycles covers), archive (.archive-item + data-cat).
+    All fetches go through the same-origin proxy (Cloudflare Pages Function). */
+  (function () {
+    const singleBoxes = Array.from(document.querySelectorAll("[data-substack-feed]"));
+    const sectionBoxes = Array.from(document.querySelectorAll("[data-substack-sections]"));
+    if (!singleBoxes.length && !sectionBoxes.length) return;
+
+    const esc = (s) => (s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
     const fmt = (d) => { try { return new Date(d).toLocaleDateString("en-US", { month: "short", year: "numeric" }); } catch (e) { return ""; } };
-    // Same-origin proxy (Cloudflare Pages Function) — no external CORS dependency
-    let endpoint = "/substack-feed";
-    const sec = feed.match(/[?&]sectionId=(\d+)/);
-    if (sec) endpoint += "?sectionId=" + sec[1];
-    fetch(endpoint)
-      .then((r) => (r.ok ? r.text() : Promise.reject()))
-      .then((xml) => {
-        const doc = new DOMParser().parseFromString(xml, "text/xml");
-        const items = Array.from(doc.querySelectorAll("item")).slice(0, count);
-        if (!items.length) return;
-        const html = items.map((it) => {
-          const t = esc((it.querySelector("title") || {}).textContent || "");
-          const link = ((it.querySelector("link") || {}).textContent || feed).trim();
-          const date = fmt((it.querySelector("pubDate") || {}).textContent || "");
-          let cat = ((it.querySelector("category") || {}).textContent || "").trim();
-          if (!cat) cat = fallbackCat;
-          return '<a class="sub-post" href="' + esc(link) + '" target="_blank" rel="noopener">' +
-                 '<span class="sub-post__cat">' + esc(cat) + '</span>' +
-                 '<h4>' + t + '</h4>' +
-                 '<span>' + date + ' · Read on Substack</span></a>';
-        }).join("");
-        if (html) box.innerHTML = html;
-      })
-      .catch(() => { /* keep static fallback */ });
-  });
+    const excerpt = (html, n) => {
+      const tmp = document.createElement("div");
+      tmp.innerHTML = html || "";
+      let t = (tmp.textContent || "").replace(/\s+/g, " ").trim();
+      if (t.length > n) t = t.slice(0, n).replace(/\s+\S*$/, "") + "…";
+      return t;
+    };
+    const catSlug = (c) => (c || "").toLowerCase().replace(" design", "").replace(/\s+/g, "");
+
+    // Fetch each endpoint at most once per page load.
+    const cache = new Map();
+    const getItems = (endpoint) => {
+      if (!cache.has(endpoint)) {
+        cache.set(endpoint, fetch(endpoint)
+          .then((r) => (r.ok ? r.text() : Promise.reject()))
+          .then((xml) => Array.from(new DOMParser().parseFromString(xml, "text/xml").querySelectorAll("item")))
+          .catch(() => null));
+      }
+      return cache.get(endpoint);
+    };
+
+    const parseItem = (it, cat) => ({
+      title: ((it.querySelector("title") || {}).textContent || "").trim(),
+      link: ((it.querySelector("link") || {}).textContent || "").trim(),
+      date: (it.querySelector("pubDate") || {}).textContent || "",
+      excerpt: excerpt((it.querySelector("description") || {}).textContent || "", 150),
+      cat: (cat || ((it.querySelector("category") || {}).textContent || "").trim() || "Essay"),
+    });
+
+    const renderPost = (p) =>
+      '<a class="sub-post" href="' + esc(p.link) + '" target="_blank" rel="noopener">' +
+      '<span class="sub-post__cat">' + esc(p.cat) + '</span>' +
+      '<h4>' + esc(p.title) + '</h4>' +
+      '<span>' + fmt(p.date) + ' · Read on Substack</span></a>';
+
+    const renderEssay = (p, i, covers) => {
+      const feature = i === 0;
+      const cover = covers.length ? covers[i % covers.length] : "";
+      const art = cover
+        ? '<div class="essay-card__' + (feature ? "art" : "cover") + '"><img src="' + esc(cover) + '" alt="" loading="lazy" /></div>'
+        : "";
+      const body =
+        '<span class="essay-card__cat">' + esc(p.cat) + '</span>' +
+        '<h3>' + esc(p.title) + '</h3>' +
+        '<p>' + esc(p.excerpt) + '</p>' +
+        '<div class="essay-card__meta"><span>' + fmt(p.date) + ' · Read on Substack</span><span class="arrow" aria-hidden="true">→</span></div>';
+      const inner = feature ? art + '<div class="essay-card__body">' + body + '</div>' : art + body;
+      return '<a class="essay-card' + (feature ? " essay-card--feature" : "") + '" href="' + esc(p.link) + '" target="_blank" rel="noopener">' + inner + '</a>';
+    };
+
+    const renderArchive = (p) =>
+      '<a class="archive-item" href="' + esc(p.link) + '" target="_blank" rel="noopener" data-cat="' + esc(catSlug(p.cat)) + '">' +
+      '<span class="archive-item__date">' + fmt(p.date) + '</span>' +
+      '<span class="archive-item__main"><span class="archive-item__cat">' + esc(p.cat) + '</span><h3>' + esc(p.title) + '</h3><p>' + esc(p.excerpt) + '</p></span>' +
+      '<span class="archive-item__read">Substack ↗</span></a>';
+
+    const fill = (box, posts) => {
+      const render = box.dataset.feedRender || "post";
+      const count = parseInt(box.dataset.feedCount || "3", 10);
+      const covers = (box.dataset.feedCovers || "").split(",").map((s) => s.trim()).filter(Boolean);
+      const list = posts.filter((p) => p.title && p.link).slice(0, count);
+      if (!list.length) return;
+      let html;
+      if (render === "essay") html = list.map((p, i) => renderEssay(p, i, covers)).join("");
+      else if (render === "archive") html = list.map(renderArchive).join("");
+      else html = list.map(renderPost).join("");
+      if (html) box.innerHTML = html;
+    };
+
+    // Whole-publication boxes
+    singleBoxes.forEach((box) => {
+      const feed = box.dataset.substackFeed || "";
+      let endpoint = "/substack-feed";
+      const sec = feed.match(/[?&]sectionId=(\d+)/);
+      if (sec) endpoint += "?sectionId=" + sec[1];
+      const fallbackCat = box.dataset.feedCat || "";
+      getItems(endpoint).then((items) => {
+        if (items && items.length) fill(box, items.map((it) => parseItem(it, fallbackCat)));
+      });
+    });
+
+    // Section-merged boxes (accurate categories)
+    sectionBoxes.forEach((box) => {
+      const map = (box.dataset.substackSections || "").split(",").map((pair) => {
+        const idx = pair.lastIndexOf(":");
+        return idx > 0 ? { label: pair.slice(0, idx).trim(), id: pair.slice(idx + 1).trim() } : null;
+      }).filter((x) => x && /^\d+$/.test(x.id));
+      if (!map.length) return;
+      Promise.all(map.map((s) =>
+        getItems("/substack-feed?sectionId=" + s.id).then((items) => (items || []).map((it) => parseItem(it, s.label)))
+      )).then((lists) => {
+        const seen = new Set();
+        const merged = [];
+        lists.flat().forEach((p) => { if (p.link && !seen.has(p.link)) { seen.add(p.link); merged.push(p); } });
+        merged.sort((a, b) => new Date(b.date) - new Date(a.date));
+        fill(box, merged);
+      });
+    });
+  })();
 
  /* --- 7. Current year in footer --- */
  document.querySelectorAll("[data-year]").forEach((el) => {
